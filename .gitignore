@@ -1,0 +1,5 @@
+node_modules/
+release/
+
+# Project exclude paths
+/build/

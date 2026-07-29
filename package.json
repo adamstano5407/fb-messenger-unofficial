@@ -1,0 +1,54 @@
+{
+  "name": "fb-messenger-desktop",
+  "version": "1.0.0",
+  "description": "Unofficial Facebook Messenger desktop wrapper for Windows",
+  "main": "main.js",
+  "author": "You",
+  "license": "MIT",
+  "scripts": {
+    "start": "electron .",
+    "dist": "electron-builder --win"
+  },
+  "devDependencies": {
+    "electron": "^43.2.0",
+    "electron-builder": "^26.15.3"
+  },
+  "build": {
+    "appId": "com.yourname.messengerdesktop",
+    "productName": "Messenger",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "main.js",
+      "build/**/*"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.ico"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Messenger"
+    }
+  },
+  "dependencies": {
+    "electron-store": "^11.0.2"
+  }
+}
