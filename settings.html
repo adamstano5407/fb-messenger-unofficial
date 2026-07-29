@@ -111,7 +111,7 @@
             </div>
 
             <label class="switch">
-                <input type="checkbox" id="trayToggle">
+                <input type="checkbox" id="toggleMinimizeToTray">
                 <span class="slider"></span>
             </label>
 
@@ -119,18 +119,7 @@
     </div>
 
 </div>
-
-<script>
-    const toggle = document.getElementById("trayToggle");
-
-    // Example
-    toggle.addEventListener("change", () => {
-        console.log("Minimize to tray:", toggle.checked);
-
-        // Send to Electron here
-        // window.settings.setMinimizeToTray(toggle.checked);
-    });
-</script>
+<script src="settings.js"></script>
 
 </body>
 </html>

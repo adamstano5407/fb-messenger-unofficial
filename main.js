@@ -1,152 +1,349 @@
-const {app,globalShortcut , BrowserWindow, Menu, Tray, shell, nativeImage, session} = require('electron');
-const path = require('path');
-const MESSENGER_URL = 'https://www.facebook.com/messages/t/';
-const APP_NAME = 'Messenger';
+const {
+    app,
+    globalShortcut,
+    BrowserWindow,
+    Menu,
+    Tray,
+    shell,
+    nativeImage,
+    session,
+    ipcMain,
+} = require('electron');
 
+const path = require('path');
+
+const PRELOAD_PATH = path.join(__dirname, 'preset.js');
+
+const APP_NAME = 'Messenger';
+const MESSENGER_URL = 'https://www.facebook.com/messages/t/';
+const PARTITION = 'persist:messenger';
+
+const DESKTOP_UA =
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) ' +
+    'AppleWebKit/537.36 (KHTML, like Gecko) ' +
+    'Chrome/126.0.0.0 Safari/537.36';
+
+const ICON_PATH = path.join(__dirname, 'messenger.png');
+const SETTINGS_PATH = path.join(__dirname, 'settings.html');
+
+
+
+let loadingWindow = null;
 let mainWindow = null;
 let settingsWindow = null;
 let tray = null;
+let store = null;
 let isQuitting = false;
 
-// Declare store and loggedIn globally
-let store = null;
-let loggedIn = false;
+function isAllowedFacebookUrl(rawUrl) {
+    try {
+        const url = new URL(rawUrl);
 
-const DESKTOP_UA =
-    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 ' +
-    '(KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
+        return (
+            url.protocol === 'https:' &&
+            (
+                url.hostname === 'facebook.com' ||
+                url.hostname.endsWith('.facebook.com')
+            )
+        );
+    } catch {
+        return false;
+    }
+}
+
+function openMainWindow() {
+    if (!mainWindow || mainWindow.isDestroyed()) {
+        createWindow();
+        return;
+    }
+
+    if (mainWindow.isMinimized()) {
+        mainWindow.restore();
+    }
+
+    mainWindow.show();
+    mainWindow.focus();
+}
+
+function showLoadingLogo() {
+    if (
+        !mainWindow ||
+        mainWindow.isDestroyed() ||
+        loadingWindow
+    ) {
+        return;
+    }
+
+    const bounds = mainWindow.getBounds();
+
+    loadingWindow = new BrowserWindow({
+        width: 160,
+        height: 160,
+        x: Math.round(bounds.x + bounds.width / 2 - 80),
+        y: Math.round(bounds.y + bounds.height / 2 - 80),
+        parent: mainWindow,
+        frame: false,
+        transparent: true,
+        resizable: false,
+        movable: false,
+        focusable: false,
+        show: false,
+        alwaysOnTop: true,
+
+        webPreferences: {
+            contextIsolation: true,
+            nodeIntegration: false,
+            sandbox: true,
+        },
+    });
+
+    loadingWindow.loadFile(
+        path.join(__dirname, 'loading.html')
+    );
+
+    loadingWindow.once('ready-to-show', () => {
+        if (loadingWindow && !loadingWindow.isDestroyed()) {
+            loadingWindow.showInactive();
+        }
+    });
+
+    loadingWindow.on('closed', () => {
+        loadingWindow = null;
+    });
+}
+
+function hideLoadingLogo() {
+    if (loadingWindow && !loadingWindow.isDestroyed()) {
+        loadingWindow.close();
+    }
+
+    loadingWindow = null;
+}
 
 function createWindow() {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+        openMainWindow();
+        return;
+    }
+
     mainWindow = new BrowserWindow({
         width: 1200,
         height: 800,
         minWidth: 480,
         minHeight: 500,
         title: APP_NAME,
-        icon: "messenger.png",
+        icon: ICON_PATH,
         backgroundColor: '#0b0f1a',
+        autoHideMenuBar: true,
+
         webPreferences: {
-            partition: 'persist:messenger',
+            partition: PARTITION,
             contextIsolation: true,
             nodeIntegration: false,
+            sandbox: true,
             spellcheck: true,
         },
-        autoHideMenuBar: true,
     });
 
     mainWindow.webContents.setUserAgent(DESKTOP_UA);
-    mainWindow.loadURL(MESSENGER_URL);
 
-    mainWindow.webContents.setWindowOpenHandler(({url}) => {
-        if (!url.includes('facebook.com')) {
-            shell.openExternal(url);
-            return {action: 'deny'};
+    mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+        if (isAllowedFacebookUrl(url)) {
+            return { action: 'allow' };
         }
-        return {action: 'allow'};
+
+        void shell.openExternal(url);
+        return { action: 'deny' };
     });
 
     mainWindow.webContents.on('will-navigate', (event, url) => {
-        let allow = false;
+        if (!isAllowedFacebookUrl(url)) {
+            event.preventDefault();
+            void shell.openExternal(url);
+        }
+    });
+
+    mainWindow.webContents.on('did-start-loading', () => {
+        showLoadingLogo();
+    });
+
+    mainWindow.webContents.on('did-stop-loading', () => {
+        hideLoadingLogo();
+    });
+
+    mainWindow.webContents.on('did-fail-load', () => {
+        hideLoadingLogo();
+    });
+
+    mainWindow.webContents.on('did-finish-load', async () => {
+        if (!mainWindow || mainWindow.isDestroyed()) {
+            return;
+        }
 
         try {
-            const {hostname, pathname} = new URL(url);
-          allow = hostname === 'facebook.com' ||
-                hostname === 'www.facebook.com' ||
-                hostname === 'm.facebook.com' ||
-                hostname === 'facebook.com' ||
-                hostname.endsWith('.facebook.com');
+            await mainWindow.webContents.insertCSS(`
+            div[role="banner"],
+            header[role="banner"],
+            [aria-label="Facebook header"] {
+                display: flex !important;
+                visibility: visible !important;
+                justify-content: flex-end !important;
+            }
 
-        } catch (err) {
-            allow = false;
-        }
+            [data-keep-profile="true"] {
+                display: flex !important;
+                visibility: visible !important;
+            }
+        `);
 
-        if (!allow) {
-            event.preventDefault();
-            shell.openExternal(url);
+            await mainWindow.webContents.executeJavaScript(`
+            (() => {
+                function cleanHeader() {
+                    const header =
+                        document.querySelector('[aria-label="Facebook header"]') ||
+                        document.querySelector('div[role="banner"]') ||
+                        document.querySelector('header[role="banner"]');
+        
+                    if (!header) {
+                        return;
+                    }
+        
+                    const items = [
+                        ...header.querySelectorAll(
+                            'a, button, [role="button"], [role="link"]'
+                        )
+                    ];
+        
+                    const visibleItems = items.filter((item) => {
+                        const rect = item.getBoundingClientRect();
+        
+                        return (
+                            rect.width > 0 &&
+                            rect.height > 0
+                        );
+                    });
+        
+                    // Profilová fotka je podľa tvojho obrázka posledný prvok vpravo.
+                    const profileItem = visibleItems.at(-1);
+        
+                    for (const item of items) {
+                        item.style.setProperty(
+                            'display',
+                            item === profileItem ? 'flex' : 'none',
+                            'important'
+                        );
+                    }
+                    
+                }
+        
+                cleanHeader();
+        
+                const observer = new MutationObserver(() => {
+                    requestAnimationFrame(cleanHeader);
+                });
+        
+                observer.observe(document.body, {
+                    childList: true,
+                    subtree: true
+                });
+            })();
+        `);
+
+        } catch (error) {
+            console.error('Failed to customize header:', error);
         }
     });
 
+    mainWindow.webContents.on(
+        'did-fail-load',
+        (_event, errorCode, errorDescription, validatedUrl, isMainFrame) => {
+            if (!isMainFrame || errorCode === -3) {
+                // -3 means the navigation was aborted, often by a redirect.
+                return;
+            }
 
-    // Remove banner
-  mainWindow.webContents.on('did-finish-load', () => {
-    mainWindow.webContents.insertCSS(`
-    /* 1. Zero out Facebook's global header-height variables */
-    :root {
-      --header-height: 0px !important;
-      --desktop-header-height: 0px !important;
-    }
-
-    /* 2. Completely remove the top navigation bar from the document flow */
-    div[role="banner"], 
-    header[role="banner"],
-    [aria-label="Facebook header"] {
-      display: none !important;
-      height: 0 !important;
-      max-height: 0 !important;
-      overflow: hidden !important;
-      visibility: hidden !important;
-    }
-
-    /* 3. Lock the root window overflow so no double-scrollbars appear on the outer frame */
-    html, body {
-      overflow: hidden !important;
-      margin: 0 !important;
-      padding: 0 !important;
-      height: 100% !important;
-    }
-
-    /* 4. Force the main containers to ignore the "calc(100vh - 56px)" math 
-          and stretch all the way to the bottom lip of the window */
-    div[role="main"],
-    div[data-pagelet="Root"],
-    div[data-pagelet="MWebRoot"],
-    div[data-pagelet="MQRoot"] {
-      padding: 0 !important;
-      margin: 0 !important;
-      top: 0 !important;
-      bottom: 0 !important;
-      min-height: 100vh !important;
-      max-height: 100vh !important;
-    }
-
-    /* 5. Catch-all for any intermediate CSS Grid rows Facebook uses */
-    div[role="main"] > div {
-      height: 100% !important;
-      max-height: 100% !important;
-    }
-  `);
-  });
+            console.error(
+                `Failed to load ${validatedUrl}:`,
+                errorCode,
+                errorDescription
+            );
+        }
+    );
 
     mainWindow.on('page-title-updated', (event, title) => {
-        const match = title.match(/^\((\d+)\)/);
-        if (process.platform === 'win32' && tray) {
-            tray.setToolTip(match ? `${APP_NAME} (${match[1]} unread)` : APP_NAME);
+        event.preventDefault();
+
+        const unreadMatch = title.match(/^\((\d+)\)/);
+        const unreadCount = unreadMatch?.[1];
+
+        mainWindow.setTitle(
+            unreadCount ? `${APP_NAME} (${unreadCount})` : APP_NAME
+        );
+
+        if (tray && !tray.isDestroyed()) {
+            tray.setToolTip(
+                unreadCount
+                    ? `${APP_NAME} (${unreadCount} unread)`
+                    : APP_NAME
+            );
         }
     });
+
+    mainWindow.on('close', (event) => {
+        const closeToTray = store?.get('closeToTray', false);
+
+        if (!isQuitting && closeToTray) {
+            event.preventDefault();
+            mainWindow.hide();
+        }
+    });
+
+    mainWindow.on('closed', () => {
+        hideLoadingLogo();
+        mainWindow = null;
+    });
+
+    void mainWindow.loadURL(MESSENGER_URL);
 }
 
 function createTray() {
-    const iconPath = "messenger.png";
-    let image = nativeImage.createFromPath(iconPath);
-    if (image.isEmpty()) {
-        image = nativeImage.createEmpty();
+    if (tray && !tray.isDestroyed()) {
+        return;
     }
-    tray = new Tray(image);
+
+    let trayImage = nativeImage.createFromPath(ICON_PATH);
+
+    if (trayImage.isEmpty()) {
+        console.warn(`Tray icon was not found at: ${ICON_PATH}`);
+        trayImage = nativeImage.createEmpty();
+    }
+
+    // A smaller tray image generally looks better on macOS.
+    if (process.platform === 'darwin' && !trayImage.isEmpty()) {
+        trayImage = trayImage.resize({
+            width: 18,
+            height: 18,
+        });
+        trayImage.setTemplateImage(true);
+    }
+
+    tray = new Tray(trayImage);
     tray.setToolTip(APP_NAME);
 
     const contextMenu = Menu.buildFromTemplate([
         {
             label: 'Open Messenger',
-            click: () => {
-                mainWindow.show();
-                mainWindow.focus();
-            },
+            click: openMainWindow,
         },
-        {type: 'separator'},
         {
             label: 'Reload',
-            click: () => mainWindow.webContents.reload(),
+            click: () => {
+                if (mainWindow && !mainWindow.isDestroyed()) {
+                    mainWindow.webContents.reload();
+                }
+            },
         },
+        { type: 'separator' },
         {
             label: 'Quit',
             click: () => {
@@ -155,12 +352,22 @@ function createTray() {
             },
         },
     ]);
+
     tray.setContextMenu(contextMenu);
+
     tray.on('click', () => {
-        mainWindow.isVisible() ? mainWindow.hide() : mainWindow.show();
+        if (!mainWindow || mainWindow.isDestroyed()) {
+            createWindow();
+            return;
+        }
+
+        if (mainWindow.isVisible()) {
+            mainWindow.hide();
+        } else {
+            openMainWindow();
+        }
     });
 }
-
 
 function createSettingsWindow() {
     if (settingsWindow && !settingsWindow.isDestroyed()) {
@@ -172,56 +379,166 @@ function createSettingsWindow() {
     settingsWindow = new BrowserWindow({
         width: 500,
         height: 400,
-        parent: mainWindow,
+        parent:
+            mainWindow && !mainWindow.isDestroyed()
+                ? mainWindow
+                : undefined,
         modal: false,
         resizable: false,
         title: 'Settings',
         autoHideMenuBar: true,
+
         webPreferences: {
+            preload: PRELOAD_PATH,
             contextIsolation: true,
+            nodeIntegration: false,
+            sandbox: true,
         },
     });
-
-    settingsWindow.loadFile('settings.html');
 
     settingsWindow.on('closed', () => {
         settingsWindow = null;
     });
+
+    void settingsWindow.loadFile(SETTINGS_PATH);
 }
 
-// Make app initialization async to dynamically import electron-store
-app.whenReady().then(async () => {
-    // Dynamically import electron-store (ESM)
-    const {default: Store} = await import('electron-store');
-    store = new Store();
-    loggedIn = store.get('loggedIn', false);
-
-    session.defaultSession.setPermissionRequestHandler((wc, permission, callback) => {
-        if (permission === 'notifications') return callback(true);
-        callback(false);
+function configureSettingsIpc() {
+    ipcMain.handle('settings:get-all', () => {
+        return store.store;
     });
 
-    createWindow();
-    createTray();
-
-    app.on('activate', () => {
-        if (BrowserWindow.getAllWindows().length === 0) createWindow();
-        else mainWindow.show();
+    ipcMain.handle('settings:get', (_event, key) => {
+        return store.get(key);
     });
-});
+
+    ipcMain.handle('settings:set', (_event, key, value) => {
+        const allowedSettings = [
+            'launchAtStartup',
+            'closeToTray',
+            'notifications',
+            'zoomFactor',
+        ];
+
+        if (!allowedSettings.includes(key)) {
+            throw new Error(`Unknown setting: ${key}`);
+        }
+
+        store.set(key, value);
+        applySetting(key, value);
+
+        return store.get(key);
+    });
+}
+
+function applySetting(key, value) {
+    switch (key) {
+        case 'closeToTray':
+            if (value) {
+                createTray();
+            } else {
+                destroyTray();
+            }
+            break;
+
+        case 'launchAtStartup':
+            app.setLoginItemSettings({
+                openAtLogin: Boolean(value),
+            });
+            break;
+
+        case 'zoomFactor': {
+            const zoomFactor = Number(value);
+
+            if (
+                mainWindow &&
+                !mainWindow.isDestroyed() &&
+                Number.isFinite(zoomFactor) &&
+                zoomFactor >= 0.5 &&
+                zoomFactor <= 3
+            ) {
+                mainWindow.webContents.setZoomFactor(zoomFactor);
+            }
+
+            break;
+        }
+    }
+}
+
+function destroyTray() {
+    if (tray && !tray.isDestroyed()) {
+        tray.destroy();
+    }
+
+    tray = null;
+}
+
+function configureMessengerSession() {
+    const messengerSession = session.fromPartition(PARTITION);
+
+    messengerSession.setPermissionRequestHandler(
+        (_webContents, permission, callback, details) => {
+            const requestingUrl =
+                details.requestingUrl ||
+                details.requestingOrigin ||
+                '';
+
+            const isFacebook = isAllowedFacebookUrl(requestingUrl);
+
+            callback(permission === 'notifications' && isFacebook);
+        }
+    );
+}
+
+app.whenReady()
+    .then(async () => {
+        const { default: Store } = await import('electron-store');
+
+        store = new Store({
+            name: 'settings',
+            defaults: {
+                launchAtStartup: false,
+                closeToTray: true,
+                notifications: true,
+                zoomFactor: 1,
+            },
+        });
+
+        configureSettingsIpc();
+        configureMessengerSession();
+        console.log(store.store);
+        createWindow();
+
+        applySetting('closeToTray', store.get('closeToTray'));
+        applySetting('launchAtStartup', store.get('launchAtStartup'));
+        applySetting('zoomFactor', store.get('zoomFactor'));
+
+        if (store.get('closeToTray', false)) {
+            createTray();
+        }
+
+        globalShortcut.register('F9', createSettingsWindow);
+
+        app.on('activate', openMainWindow);
+    })
+    .catch((error) => {
+        console.error('Application initialization failed:', error);
+        app.quit();
+    });
+
 
 app.on('before-quit', () => {
     isQuitting = true;
 });
 
-app.on('window-all-closed', () => {
-    if (process.platform === 'darwin') return;
+app.on('will-quit', () => {
+    globalShortcut.unregisterAll();
 });
 
-app.whenReady().then(() => {
-    createWindow();
+app.on('window-all-closed', () => {
+    const closeToTray = store?.get('closeToTray', false);
 
-    globalShortcut.register('F9', () => {
-        createSettingsWindow();
-    });
+    if (!closeToTray || !tray || tray.isDestroyed()) {
+        app.quit();
+    }
 });
